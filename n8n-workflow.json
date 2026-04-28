@@ -33,12 +33,12 @@
           "options": {
             "caseSensitive": true,
             "leftValue": "",
-            "typeValidation": "strict"
+            "typeValidation": "loose"
           },
           "conditions": [
             {
               "id": "check-empty",
-              "leftValue": "={{ $json.length }}",
+              "leftValue": "={{ $input.all().length }}",
               "rightValue": 0,
               "operator": {
                 "type": "number",
@@ -242,13 +242,8 @@
     },
     "Des documents a traiter ?": {
       "main": [
-        [{ "node": "Traiter chaque document", "type": "main", "index": 0 }],
+        [{ "node": "Analyser le niveau de risque", "type": "main", "index": 0 }],
         []
-      ]
-    },
-    "Traiter chaque document": {
-      "main": [
-        [{ "node": "Analyser le niveau de risque", "type": "main", "index": 0 }]
       ]
     },
     "Analyser le niveau de risque": {

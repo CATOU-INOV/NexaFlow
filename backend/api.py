@@ -14,8 +14,9 @@ from pathlib import Path
 from typing import Dict, List
 
 import httpx
-from fastapi import BackgroundTasks, FastAPI, File, HTTPException, UploadFile
+from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from pymongo import MongoClient
 
 from database import init_db, upsert_document, get_by_status, get_by_id, update_status, update_anomalies
 from models import BonCommande, Devis, Facture
@@ -61,6 +62,11 @@ async def lifespan(app: FastAPI):
     yield
 
 
+def _get_mongo_collection():
+    client = MongoClient(os.getenv("MONGO_URI", "mongodb://mongo:27017"))
+    return client["nexaflow"]["invoices"]
+
+
 app = FastAPI(
     title="StepAhead Industries - API Conformite",
     version="2.0.0",
@@ -78,26 +84,46 @@ app.add_middleware(
 
 
 def _detecter_type(raw: dict) -> str:
-    """Lit le champ metadata.type du JSON OCR et retourne le type interne correspondant."""
+    """Détecte le type de document depuis metadata.type, numero ou glob.fac_id."""
     type_ocr = raw.get("metadata", {}).get("type", "")
-    return OCR_TYPE_MAP.get(type_ocr, "inconnu")
+    if type_ocr in OCR_TYPE_MAP:
+        return OCR_TYPE_MAP[type_ocr]
+    # Format domaine standard (numero à la racine)
+    numero = raw.get("numero", "")
+    # Format NexaFlow ETL (glob.fac_id)
+    if not numero:
+        numero = raw.get("glob", {}).get("fac_id", "")
+    if numero.startswith("FAC"):
+        return "facture"
+    if numero.startswith("BC"):
+        return "bon_commande"
+    if numero.startswith("DEV"):
+        return "devis"
+    return "inconnu"
 
 
 def _ocr_to_extracted_data(raw: dict, type_frontend: str) -> dict:
-    """Transforme le JSON brut de l'OCR en un objet plat lisible par le frontend."""
+    """Transforme le JSON brut en un objet plat lisible par le frontend.
+    Supporte le format domaine (doc_info/vendor/financials) et le format NexaFlow ETL (glob/tiers).
+    """
+    glob = raw.get("glob", {})
+    tiers = raw.get("tiers", {})
+    emetteur = tiers.get("emetteur", {})
+
     doc_info   = raw.get("doc_info", {})
     vendor     = raw.get("vendor", {})
     financials = raw.get("financials", {})
 
+    # Champs communs — priorité au format domaine, fallback NexaFlow
     data = {
-        "numero":      doc_info.get("number", "INCONNU"),
-        "date":        doc_info.get("date", ""),
-        "fournisseur": vendor.get("name", ""),
-        "siret":       vendor.get("siret", ""),
-        "total_ht":    financials.get("total_ht", 0.0),
-        "tva_taux":    financials.get("tva_rate", "20%"),
-        "tva_montant": financials.get("tva_amount", 0.0),
-        "total_ttc":   financials.get("total_ttc", 0.0),
+        "numero":      doc_info.get("number") or raw.get("numero") or glob.get("fac_id", "INCONNU"),
+        "date":        doc_info.get("date") or raw.get("date") or glob.get("fac_sdate", ""),
+        "fournisseur": vendor.get("name") or raw.get("fournisseur", {}).get("nom") or emetteur.get("nom", ""),
+        "siret":       vendor.get("siret") or raw.get("fournisseur", {}).get("siret") or emetteur.get("siren", ""),
+        "total_ht":    financials.get("total_ht") or raw.get("total_ht") or glob.get("Montant_HT", 0.0),
+        "tva_taux":    financials.get("tva_rate") or raw.get("tva_taux", "20%"),
+        "tva_montant": financials.get("tva_amount") or raw.get("tva_montant", 0.0),
+        "total_ttc":   financials.get("total_ttc") or raw.get("total_ttc") or glob.get("Montant_TTC", 0.0),
     }
 
     # Champs supplementaires selon le type de document
@@ -173,6 +199,7 @@ async def upload_documents(
             try:
                 raw_ocr = json.loads(content)
             except json.JSONDecodeError:
+                print(f"[UPLOAD] JSON invalide pour {upload.filename}")
                 continue
 
             type_interne = _detecter_type(raw_ocr)
@@ -242,6 +269,26 @@ async def upload_documents(
 
         upsert_document(admin_doc)
         created_docs.append(admin_doc)
+        # Écriture dans MongoDB
+        try:
+            _get_mongo_collection().update_one(
+                {"invoice_id": extracted_data.get("numero", doc_id)},
+                {"$set": {
+                    "invoice_id":      extracted_data.get("numero", doc_id),
+                    "issue_date":      extracted_data.get("date", ""),
+                    "amount_ht":       extracted_data.get("total_ht", 0.0),
+                    "amount_ttc":      extracted_data.get("total_ttc", 0.0),
+                    "issuer_name":     extracted_data.get("fournisseur", ""),
+                    "issuer_siren":    extracted_data.get("siret", ""),
+                    "pa_status":       "EN_ATTENTE",
+                    "workflow_status": "silver",
+                    "source_platform": "UPLOAD",
+                    "invoice_type":    type_frontend,
+                }},
+                upsert=True,
+            )
+        except Exception as e:
+            print(f"[MongoDB] Erreur ecriture : {e}")
 
     # Si on a un bon de commande ET une facture, on verifie leur coherence
     if "bon_commande" in docs_by_type and "facture" in docs_by_type:
@@ -324,6 +371,33 @@ async def reject_document(doc_id: str, body: dict = {}):
 async def get_gold_documents():
     """Retourne les documents valides en zone Gold, visibles dans l'espace metier."""
     return get_by_status("gold")
+
+
+@app.get("/invoices")
+async def get_invoices(
+    search: str = Query(default=""),
+    pa_status: str = Query(default=""),
+    platform: str = Query(default=""),
+    limit: int = Query(default=50, le=500),
+    skip: int = Query(default=0),
+):
+    """Liste les factures depuis MongoDB avec filtres et pagination."""
+    col = _get_mongo_collection()
+    query = {}
+    if search:
+        query["$or"] = [
+            {"invoice_id":    {"$regex": search, "$options": "i"}},
+            {"issuer_name":   {"$regex": search, "$options": "i"}},
+            {"recipient_name":{"$regex": search, "$options": "i"}},
+        ]
+    if pa_status:
+        query["pa_status"] = pa_status
+    if platform:
+        query["source_platform"] = platform
+
+    total = col.count_documents(query)
+    docs  = list(col.find(query, {"_id": 0}).skip(skip).limit(limit))
+    return {"total": total, "skip": skip, "limit": limit, "data": docs}
 
 
 @app.get("/health")

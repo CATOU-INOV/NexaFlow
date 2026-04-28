@@ -1,5 +1,5 @@
 import api from '@/lib/axios';
-import { AdminDocument } from '@/types';
+import { AdminDocument, Invoice } from '@/types';
 
 export const docService = {
   // 1. Upload & Analyse (Bronze ➔ Silver)
@@ -46,6 +46,18 @@ export const docService = {
     const { data } = await api.get('/documents/gold', {
       params: { search, type }
     });
+    return data;
+  },
+
+  // 7. Lister les factures MongoDB avec filtres
+  getInvoices: async (params?: {
+    search?: string;
+    pa_status?: string;
+    platform?: string;
+    limit?: number;
+    skip?: number;
+  }): Promise<{ total: number; data: Invoice[]; skip: number; limit: number }> => {
+    const { data } = await api.get('/invoices', { params });
     return data;
   }
 };

@@ -49,6 +49,9 @@ services:
     volumes:
       # Persiste la base SQLite entre les redemarrages
       - sqlite_data:/app/backend/data
+      # Monte le code source pour eviter un rebuild a chaque modif
+      - ./backend:/app/backend
+    command: sh -c "pip install pymongo --quiet && uvicorn api:app --host 0.0.0.0 --port 8000"
     depends_on:
       - minio
 
@@ -64,6 +67,16 @@ services:
       - "3000:3000"
     depends_on:
       - backend
+
+  # --- Bases NoSQL ---------------------------------------------------------
+
+  mongo:
+    image: mongo:7
+    container_name: nexaflow-mongo
+    ports:
+      - "27018:27017"
+    volumes:
+      - mongodb_data:/data/db
 
   # --- Orchestration -------------------------------------------------------
 
@@ -84,3 +97,4 @@ volumes:
   minio_data:
   sqlite_data:
   n8n_data:
+  mongodb_data:

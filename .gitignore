@@ -16,3 +16,16 @@ env/
 # Project Specific (Temporary/Generated)
 .claude/
 .gemini/
+
+# Data lake - ne pas committer les fichiers de données
+data/bronze_raw/
+data/silver_clean/
+
+# Fichiers ClickHouse (non utilisés)
+load_olap_clickhouse.py
+benchmark_olap.py
+olap_schema.sql
+optimize_olap_lattice.py
+
+# Documents académiques
+*.pdf

@@ -16,7 +16,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         {/* Sidebar */}
         <aside className="w-64 bg-white border-r flex flex-col">
           <div className="p-6 font-bold text-xl text-blue-600 flex items-center gap-2">
-            <ShieldCheck size={28} /> AI-Audit
+            <ShieldCheck size={28} /> NexaFlow
           </div>
           <nav className="flex-1 px-4 space-y-2">
             <Link href="/" className="flex items-center gap-3 p-3 hover:bg-blue-50 rounded-lg transition-colors">
